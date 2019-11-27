@@ -8,6 +8,10 @@ import logging
 from pathlib import Path
 import configparser
 
+
+logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a',
+        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+
 backupPoints = []
 
 class ConfReader:
@@ -119,6 +123,8 @@ class Setup:
             f = open(self.conf.lock_file, "w")
             if f:
                 f.write(str(os.getpid()))
+            else:
+                print("Error creating lock file {}".format(self.conf.lock_file), file=sys.stderr)
 
     def unlock(self):
          if os.path.isfile(self.conf.lock_file):
@@ -134,8 +140,8 @@ class Setup:
         self.createDirectory(self.conf.host_dest)
 
     def finalize(self):
-        self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
-        self.deleteDirectory(self.conf.base_dir)
+        #self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
+        #self.deleteDirectory(self.conf.base_dir)
         self.unlock()
 
 class BackupPoint:
@@ -145,8 +151,6 @@ class BackupPoint:
 
     def __init__(self, bpname):
         self.name = bpname
-        logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a',
-        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
     def setStatus(self, enabled):
         self.enabled = enabled
