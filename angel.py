@@ -8,8 +8,6 @@ import logging
 from pathlib import Path
 import configparser
 
-
-
 backupPoints = []
 
 class ConfReader:
@@ -84,11 +82,11 @@ class ConfReader:
                 if config[section]['LOCK_FILE']:
                     self.lock_file = config[section]['LOCK_FILE']
             
-
 class Setup:
     def __init__(self, conffile):
         self.conffile = conffile
         self.conf = ConfReader(self.conffile)
+
     def createDirectory(self, dir):
         if not os.path.exists(dir):
             try:
@@ -96,9 +94,23 @@ class Setup:
             except PermissionError:
                 os.system('sudo mkdir -p {}'.format(dir))
 
+    def deleteDirectory(self, dir):
+        if os.path.exists(dir):
+            try:
+                os.rmdir(dir)
+            except PermissionError:
+                os.system('sudo rmdir {}'.format(dir))
+
     def mountFilesystem(self, dev, dir):
         if not os.path.ismount(dir):
             os.system('sudo mount {} {}'.format(dev, dir))
+
+    def unmountFilesystem(self, dev, dir):
+        if os.path.ismount(dir):
+            try:
+                os.system('sudo umount {}'.format(dev))
+            except:
+                logging.warning("Failed to unmount device {}, probably someone else is using it.".format(dev))
 
     def lock(self):
         if os.path.isfile(self.conf.lock_file):
@@ -110,17 +122,25 @@ class Setup:
 
     def unlock(self):
          if os.path.isfile(self.conf.lock_file):
-             os.remove(self.conf.lock_file)
+            try:
+                os.remove(self.conf.lock_file)
+            except:
+                os.system("sudo rm -f {}".format(self.conf.lock_file))
 
     def init(self):
+        self.lock()
         self.createDirectory(self.conf.base_dir)
         self.mountFilesystem(self.conf.dev, self.conf.base_dir)
         self.createDirectory(self.conf.host_dest)
 
+    def finalize(self):
+        self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
+        self.deleteDirectory(self.conf.base_dir)
+        self.unlock()
+
 class BackupPoint:
     excludes = ''
     list = ''
-    returncode = ''
     enabled = ''
 
     def __init__(self, bpname):
@@ -174,36 +194,38 @@ class BackupPoint:
         deloption = ''
         if self.getDeletionStatus():
             deloption = '--delete' 
-        bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(deloption, 
-                            self.getExcludes(), self.getSource(), self.getDest()))
+        bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(
+                        deloption, self.getExcludes(), self.getSource(), self.getDest()))
         return bkpcmd
 
-    def log(self):
-        if self.returncode == 0:
-            logging.info('Successful backup of {}'.format(self.name))
-            print("Successful backup of {}".format(self.name)) # TEMPORARY
+    def log(self,ret):
+        if ret == 0:
+            msg = 'Successful backup of {}'.format(self.name)
+            logging.info(msg)
+            print(msg)
         else:
-            logging.error('Error backing up {}'.format(self.name))
-            print("Error backing up {}".format(self.name)) # TEMPORARY
+            msg = 'Error backing up {}'.format(self.name)
+            logging.error(msg)
+            print(msg)
 
     def doBackup(self):
         if (self.isEnabled()):
-            process = subprocess.Popen(self.prepBackupCommand(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            process = subprocess.Popen(self.prepBackupCommand(), 
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT)
             output = process.communicate()
-            self.returncode = process.returncode
-            self.log()
+            returncode = process.returncode
+            self.log(returncode)
         return True
 
 def main():
     
     setup = Setup('angel.conf')
-    setup.lock()
-    setup.init()
 
+    setup.init()
     for bp in backupPoints:
         bp.doBackup()
-
-    setup.unlock()
+    setup.finalize()
 
 if __name__ == "__main__":
     main()
