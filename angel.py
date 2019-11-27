@@ -18,7 +18,7 @@ class ConfReader:
     host = ''
     uuid = ''
     dev = ''
-    isEnabled = True
+    isEnabled = False
     base_dir = ''
     user_dir = ''
     data_dir = ''
@@ -174,12 +174,14 @@ class BackupPoint:
         deloption = ''
         if self.getDeletionStatus():
             deloption = '--delete' 
-        bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(deloption, self.getExcludes(), self.getSource(), self.getDest()))
+        bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(deloption, 
+                            self.getExcludes(), self.getSource(), self.getDest()))
         return bkpcmd
+
     def log(self):
         if self.returncode == 0:
-            logging.info('Successfully backed up {}'.format(self.name))
-            print("Successfully backed up {}".format(self.name)) # TEMPORARY
+            logging.info('Successful backup of {}'.format(self.name))
+            print("Successful backup of {}".format(self.name)) # TEMPORARY
         else:
             logging.error('Error backing up {}'.format(self.name))
             print("Error backing up {}".format(self.name)) # TEMPORARY
@@ -190,9 +192,7 @@ class BackupPoint:
             output = process.communicate()
             self.returncode = process.returncode
             self.log()
-
         return True
-
 
 def main():
     
