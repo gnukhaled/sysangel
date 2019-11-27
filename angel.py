@@ -1,14 +1,14 @@
 #!/usr/bin/python3
 
 import os
+import sys
 import subprocess
 import shlex
+import logging
 from pathlib import Path
 import configparser
 
-
 backupPoints = []
-
 
 class ConfReader:
     user = ''
@@ -98,18 +98,34 @@ class Setup:
         if not os.path.ismount(dir):
             os.system('sudo mount {} {}'.format(dev, dir))
 
+    def lock(self):
+        if os.path.isfile(self.conf.lock_file):
+            sys.exit(0)
+        else:
+            f = open(self.conf.lock_file, "w")
+            if f:
+                f.write(str(os.getpid()))
+
+    def unlock(self):
+         if os.path.isfile(self.conf.lock_file):
+             os.remove(self.conf.lock_file)
+
     def init(self):
         self.createDirectory(self.conf.base_dir)
         self.mountFilesystem(self.conf.dev, self.conf.base_dir)
         self.createDirectory(self.conf.host_dest)
 
-
 class BackupPoint:
     excludes = ''
     list = ''
+    returncode = ''
     enabled = ''
+
     def __init__(self, bpname):
         self.name = bpname
+        logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a', 
+                            format='%(name)s - %(levelname)s - %(message)')
+
     def setStatus(self, enabled):
         self.enabled = enabled
 
@@ -158,18 +174,34 @@ class BackupPoint:
             deloption = '--delete' 
         bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(deloption, self.getExcludes(), self.getSource(), self.getDest()))
         return bkpcmd
+    def log(self):
+        if self.returncode == 0:
+            logging.info('Successfully backed up {}'.format(self.name))
+            print("Successfully backed up {}".format(self.name))
+        else:
+            logging.error('Error backing up {}'.format(self.name))
+            print("Error backing up {}".format(self.name))
 
     def doBackup(self):
         if (self.isEnabled()):
-            subprocess.Popen(self.prepBackupCommand())
+            process = subprocess.Popen(self.prepBackupCommand(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output = process.communicate()
+            self.returncode = process.returncode
+            self.log()
+
         return True
 
 
 def main():
+    
     setup = Setup('angel.conf')
+    setup.lock()
     setup.init()
+
     for bp in backupPoints:
         bp.doBackup()
+
+    setup.unlock()
 
 if __name__ == "__main__":
     main()
