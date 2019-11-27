@@ -8,8 +8,7 @@ import logging
 from pathlib import Path
 import configparser
 
-
-logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a',
+logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
         format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
 backupPoints = []
