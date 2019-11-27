@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 import configparser
 
+
+
 backupPoints = []
 
 class ConfReader:
@@ -123,8 +125,8 @@ class BackupPoint:
 
     def __init__(self, bpname):
         self.name = bpname
-        logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a', 
-                            format='%(name)s - %(levelname)s - %(message)')
+        logging.basicConfig(filename='/home/khaled/.sysangel.log', filemode='a',
+        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
     def setStatus(self, enabled):
         self.enabled = enabled
@@ -177,10 +179,10 @@ class BackupPoint:
     def log(self):
         if self.returncode == 0:
             logging.info('Successfully backed up {}'.format(self.name))
-            print("Successfully backed up {}".format(self.name))
+            print("Successfully backed up {}".format(self.name)) # TEMPORARY
         else:
             logging.error('Error backing up {}'.format(self.name))
-            print("Error backing up {}".format(self.name))
+            print("Error backing up {}".format(self.name)) # TEMPORARY
 
     def doBackup(self):
         if (self.isEnabled()):
