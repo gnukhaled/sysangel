@@ -179,7 +179,7 @@ class BackupPoint:
         if (len(self.excludes)):
             excList = self.excludes.split(',')
             for elem in excList:
-                self.list += '--exclude={} '.format(elem)
+                self.list += '--exclude={} '.format(elem.strip())
         else:
             return ''
         return self.list
