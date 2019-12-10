@@ -3,6 +3,8 @@
 import os
 import sys
 import subprocess
+import datetime
+from datetime import timedelta
 import shlex
 import logging
 from pathlib import Path
@@ -14,18 +16,7 @@ logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemo
 backupPoints = []
 
 class ConfReader:
-    user = ''
-    group = ''
-    host = ''
-    uuid = ''
-    dev = ''
     isEnabled = False
-    base_dir = ''
-    user_dir = ''
-    data_dir = ''
-    host_dest = ''
-    lock_file = ''
-
     def __init__(self, conffile):
         config = configparser.ConfigParser(interpolation=configparser.ExtendedInterpolation())
         config.read(conffile)
@@ -84,7 +75,7 @@ class ConfReader:
                 
                 if config[section]['LOCK_FILE']:
                     self.lock_file = config[section]['LOCK_FILE']
-            
+
 class Setup:
     def __init__(self, conffile):
         self.conffile = conffile
