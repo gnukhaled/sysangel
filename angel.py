@@ -4,11 +4,15 @@ import os
 import sys
 import subprocess
 import datetime
-from datetime import timedelta
+import time
 import shlex
 import logging
-from pathlib import Path
+import re
+import psutil
 import configparser
+from datetime import timedelta
+from collections import OrderedDict
+from pathlib import Path
 
 logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
         format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -212,13 +216,128 @@ class BackupPoint:
             self.log(returncode)
         return True
 
+
+class Snapshoter:
+    def __init__(self):
+        logging.info("Starting snapshoting operations")
+        self.conf = ConfReader('angel.conf')
+        if not self.checkFilesystemType(self.conf.host_dest) == "btrfs":
+            msg = "Snapshots are not supported, filesystem must be BTRFS"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+        
+
+
+    def createSnapshotDir(self, dir):
+        if not os.path.exists(dir):
+            try:
+                os.makedirs(dir)
+            except PermissionError:
+                os.system('sudo mkdir -p {}'.format(dir))
+
+    def getSnapshotTimestamp(self, period):
+        print("timestamp")
+        if period == "hourly":
+            format = '%d%m%y%H%M'
+        elif period == "daily":
+            format = '%d%m%y'
+        elif period == "weekly":
+            format = '%d%m%y'
+        elif period == "monthly":
+            format = '%d%m%y'
+        else:
+            msg = "Unknown period provided to snapshoter"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+            return ''
+
+        now = datetime.datetime.now()
+        timestamp = now.strftime(format)
+        return timestamp
+
+    def createSnapshot(self, destdir, period):
+        timestamp = self.getSnapshotTimestamp(period)
+        dest = os.path.basename(destdir)
+        snap_dir = "{}/snapshots".format(destdir)
+        snapshot_path = "{}/{}/{}_{}".format(snap_dir, period, dest, timestamp)
+        cmd = ["btrfs", "subvolume", "snapshot", "-r" , destdir, snapshot_path]
+        subprocess.run(cmd)
+    
+    def createHourlySnapshot(self):
+        snap_dir = "{}/snapshots/hourly".format(self.conf.host_dest)
+        self.createSnapshotDir(snap_dir)
+        self.createSnapshot(self.conf.host_dest, "hourly")
+
+    def createDailySnapshot(self):
+        snap_dir = "{}/snapshots/daily".format(self.conf.host_dest)
+        self.createSnapshotDir(snap_dir)
+        self.createSnapshot(self.conf.host_dest, "daily")
+    
+    def createWeeklySnapshot(self):
+        snap_dir = "{}/snapshots/weekly".format(self.conf.host_dest)
+        self.createSnapshotDir(snap_dir)
+        self.createSnapshot(self.conf.host_dest, "weekly")
+
+    def createMonthlySnapshot(self):
+        snap_dir = "{}/snapshots/monthly".format(self.conf.host_dest)
+        self.createSnapshotDir(snap_dir)
+        self.createSnapshot(self.conf.host_dest, "monthly")
+
+    def deleteSnapshot(self, destdir, period, snapshot):
+        snap_dir = "{}/snapshots/{}".format(destdir, period)
+        snapshot_path = "{}/{}".format(snap_dir, snapshot)
+        cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
+        subprocess.run(cmd)
+
+    def getOldestSnapshot(self, period):
+        print("oldenst")
+    
+    def getNewestSnapshot(self, period):
+        print("Newest")
+
+    def getExpiredSnapshots(self, period):
+        print("Expired")
+
+#    def deleteExpiredSnapshots(self,):    
+
+    def checkFilesystemType(self, base):
+        root_type = ""
+        for part in psutil.disk_partitions():
+            if part.mountpoint == '/':
+                root_type = part.fstype
+                continue
+            if base.startswith(part.mountpoint):
+                return part.fstype
+        return root_type
+
+    def getFilesystemSize(self, base):
+        statvfs = os.statvfs(base)
+        return statvfs.f_frsize * statvfs.f_blocks/1024/1024/1024
+        
+    def getFilesystemAvailableSpace(self, base):
+        statvfs = os.statvfs(base)
+        return statvfs.f_frsize * statvfs.f_bavail/1024/1024/1024
+
+    def spaceIsOk(self):
+        minimum_allowed = 10
+        total = self.getFilesystemSize()
+        available = self.getFilesystemAvailableSpace()
+        allowedPercent = (total * minimum_allowed) / 100 
+        if (available >= allowedPercent):
+            return True
+        else:
+            return False
+
+
 def main():
     
     setup = Setup('angel.conf')
+    snapshoter = Snapshoter()
 
     setup.init()
     for bp in backupPoints:
         bp.doBackup()
+    snapshoter.createHourlySnapshot()
     setup.finalize()
 
 if __name__ == "__main__":
