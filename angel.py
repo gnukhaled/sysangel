@@ -150,6 +150,7 @@ class Setup:
     def init(self):
         self.lock()
         self.createDirectory(self.conf.base_dir)
+        self.createDirectory(self.conf.base_dir+"/snapshots")
         self.mountFilesystem(self.conf.dev, self.conf.base_dir)
         self.createDirectory(self.conf.host_dest)
 
@@ -257,6 +258,7 @@ class Snapshoter:
         logging.info("Starting snapshoting operations")
         self.conf = ConfReader(conf_file)
         self.destdir = self.conf.host_dest
+        self.snapshot_base = self.conf.base_dir+"/snapshots"
         if not self.checkFilesystemType(self.conf.host_dest) == "btrfs":
             msg = "Snapshots are not supported, filesystem must be BTRFS"
             print(msg, file=sys.stderr)
@@ -295,43 +297,43 @@ class Snapshoter:
     def createSnapshot(self, period):
         timestamp = self.getSnapshotTimestamp(period)
         dest = os.path.basename(self.destdir)
-        snap_dir = "{}/snapshots".format(self.destdir)
+        snap_dir = self.snapshot_base
         snapshot_name = "{}_{}".format(dest, timestamp)
         snapshot_path = "{}/{}/{}".format(snap_dir, period, snapshot_name)
         if not self.snapshotExists(period, snapshot_name):
-            cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
+            cmd = ["sudo", "btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             output = process.communicate()
             returncode = process.returncode
         else:
             self.deleteSnapshot(period, snapshot_name)
-            cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
+            cmd = ["sudo","btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             output = process.communicate()
             returncode = process.returncode
 
     def createHourlySnapshot(self):
-        snap_dir = "{}/snapshots/hourly".format(self.conf.host_dest)
+        snap_dir = "{}/hourly".format(self.snapshot_base)
         self.createSnapshotDir(snap_dir)
         self.createSnapshot("hourly")
 
     def createDailySnapshot(self):
-        snap_dir = "{}/snapshots/daily".format(self.conf.host_dest)
+        snap_dir = "{}/daily".format(self.snapshot_base)
         self.createSnapshotDir(snap_dir)
         self.createSnapshot("daily")
     
     def createWeeklySnapshot(self):
-        snap_dir = "{}/snapshots/weekly".format(self.conf.host_dest)
+        snap_dir = "{}/weekly".format(self.snapshot_base)
         self.createSnapshotDir(snap_dir)
         self.createSnapshot("weekly")
 
     def createMonthlySnapshot(self):
-        snap_dir = "{}/snapshots/monthly".format(self.conf.host_dest)
+        snap_dir = "{}/monthly".format(self.snapshot_base)
         self.createSnapshotDir(snap_dir)
         self.createSnapshot("monthly")
 
     def deleteSnapshot(self, period, snapshot):
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         snapshot_path = "{}/{}".format(snap_dir, snapshot)
         cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -339,7 +341,7 @@ class Snapshoter:
         returncode = process.returncode
 
     def snapshotExists(self, period ,snapshot):
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         snapshot_path = "{}/{}".format(snap_dir, snapshot)
         if os.path.exists(snapshot_path):
            return True
@@ -348,7 +350,7 @@ class Snapshoter:
 
     def getOldestSnapshot(self, period):
         snapshotdate_map = {}
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         dest = os.path.basename(self.destdir)
 
         if period == "hourly":
@@ -385,7 +387,7 @@ class Snapshoter:
     
     def getNewestSnapshot(self, period):
         snapshotdate_map = {}
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         dest = os.path.basename(self.destdir)
 
         if period == "hourly":
@@ -422,7 +424,7 @@ class Snapshoter:
 
     def deletePeriodExpiredSnapshots(self, period):    
         snapshotdate_map = {}
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         dest = os.path.basename(self.destdir)
 
         if period == "hourly":
@@ -472,7 +474,7 @@ class Snapshoter:
 
     def snapshotCountByPeriod(self, period):
         count = 0
-        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snap_dir = "{}/{}".format(self.snapshot_base, period)
         subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
         if len(subfolders) > 0:
             return len(subfolders)
