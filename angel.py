@@ -216,6 +216,18 @@ class BackupPoint:
         return True
 
 class Snapshoter:
+    policy = {'hourly':1, 
+              'daily':7, 
+              'weekly':30, 
+              'monthly':365
+    }
+    
+    dateFormats = { 'hourly':'%d%m%y%H%M',
+                    'daily': '%d%m%y',
+                    'weekly': '%d%m%y',
+                    'monthly': '%d%m%y'
+    }
+
     def __init__(self):
         self.supported = True
         logging.info("Starting snapshoting operations")
@@ -239,13 +251,13 @@ class Snapshoter:
 
     def getSnapshotTimestamp(self, period):
         if period == "hourly":
-            format = '%d%m%y%H%M'
+            format = self.dateFormats.get('hourly')
         elif period == "daily":
-            format = '%d%m%y'
+            format = self.dateFormats.get('daily')
         elif period == "weekly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('weekly')
         elif period == "monthly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('monthly')
         else:
             msg = "Unknown period provided to snapshoter"
             print(msg, file=sys.stderr)
@@ -260,10 +272,16 @@ class Snapshoter:
         timestamp = self.getSnapshotTimestamp(period)
         dest = os.path.basename(self.destdir)
         snap_dir = "{}/snapshots".format(self.destdir)
-        snapshot_path = "{}/{}/{}_{}".format(snap_dir, period, dest, timestamp)
-        cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
-        subprocess.run(cmd)
-    
+        snapshot_name = "{}_{}".format(dest, timestamp)
+        snapshot_path = "{}/{}/{}".format(snap_dir, period, snapshot_name)
+        if not self.snapshotExists(period, snapshot_name):
+            cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
+            subprocess.run(cmd)
+        else:
+            self.deleteSnapshot(period, snapshot_name)
+            cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
+            subprocess.run(cmd)
+
     def createHourlySnapshot(self):
         snap_dir = "{}/snapshots/hourly".format(self.conf.host_dest)
         self.createSnapshotDir(snap_dir)
@@ -334,9 +352,7 @@ class Snapshoter:
         return oldest
     
     def getNewestSnapshot(self, period):
-
         file_date_map = {}
-
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         dest = os.path.basename(self.destdir)
 
@@ -369,14 +385,51 @@ class Snapshoter:
 
         return newest
 
-    def getExpiredSnapshots(self, period):
-        print("Expired")
-
     def deletePeriodExpiredSnapshots(self, period):    
-        print("delete expired")
+        file_date_map = {}
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        dest = os.path.basename(self.destdir)
+
+        if period == "hourly":
+            format = self.dateFormats.get('hourly')
+        elif period == "daily":
+            format = self.dateFormats.get('daily')
+        elif period == "weekly":
+            format = self.dateFormats.get('weekly')
+        elif period == "monthly":
+            format = self.dateFormats.get('monthly')
+        else:
+            msg = "Unknown period provided to snapshoter"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+            return '' 
+        if os.path.exists(snap_dir):
+            subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        else:
+            return 
+        for file_ in subfolders:
+            exp = re.compile("{}_(.*)".format(dest))
+            try:
+                date = exp.search(file_).group(1)
+            except Exception:
+                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                sys.exit(-1) # Don't exit
+            if date:
+               file_date_map[file_] = datetime.datetime.strptime(date, format)
+
+        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
+        newest = list(sorted_file_date_map.keys())[-1]
+
+        for snapshot, date in sorted_file_date_map.items():
+            diff = sorted_file_date_map[newest] - date
+            if diff.days >= self.policy.get(period):
+                snapshot_path = "{}/{}".format(snap_dir, snapshot)
+                cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
+                subprocess.run(cmd)
 
     def deleteExpiredSnapshots(self):
-        print("delete expired")
+        for period in self.policy.keys():
+            self.deletePeriodExpiredSnapshots(period)
 
     def checkFilesystemType(self, base):
         root_type = ""
@@ -398,13 +451,24 @@ class Snapshoter:
 
     def capacityOk(self):
         minimum_allowed = 10
-        total = self.getFilesystemSize()
-        available = self.getFilesystemAvailableSpace()
+        total = self.getFilesystemSize(self.destdir)
+        available = self.getFilesystemAvailableSpace(self.destdir)
         allowedPercent = (total * minimum_allowed) / 100 
         if (available >= allowedPercent):
             return True
         else:
             return False
+
+    def doSnapshot(self):
+        self.deleteExpiredSnapshots()
+        if (self.capacityOk()):
+            self.createHourlySnapshot()
+            self.createDailySnapshot()
+            self.createWeeklySnapshot()
+            self.createMonthlySnapshot()
+        else:
+            print("cleanup")
+
 
 def main():
     
@@ -418,8 +482,7 @@ def main():
         bp.doBackup()
 
     if snapshoting:
-        #snapshoter.createHourlySnapshot()
-        print(snapshoter.getOldestSnapshot("hourly"))
+        snapshoter.doSnapshot()
 
 
     setup.finalize()
