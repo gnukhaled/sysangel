@@ -81,9 +81,8 @@ class ConfReader:
                     self.lock_file = config[section]['LOCK_FILE']
 
 class Setup:
-    def __init__(self, conffile):
-        self.conffile = conffile
-        self.conf = ConfReader(self.conffile)
+    def __init__(self):
+        self.conf = ConfReader('angel.conf')
 
     def createDirectory(self, dir):
         if not os.path.exists(dir):
@@ -216,17 +215,19 @@ class BackupPoint:
             self.log(returncode)
         return True
 
-
 class Snapshoter:
     def __init__(self):
+        self.supported = True
         logging.info("Starting snapshoting operations")
         self.conf = ConfReader('angel.conf')
         if not self.checkFilesystemType(self.conf.host_dest) == "btrfs":
             msg = "Snapshots are not supported, filesystem must be BTRFS"
             print(msg, file=sys.stderr)
             logging.error(msg)
-        
+            self.supported = False
 
+    def isSupported(self):
+        return self.supported
 
     def createSnapshotDir(self, dir):
         if not os.path.exists(dir):
@@ -289,6 +290,9 @@ class Snapshoter:
         cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
         subprocess.run(cmd)
 
+    def snapshotExists(self, period ,snapshot):
+        print("Exists")
+
     def getOldestSnapshot(self, period):
         print("oldenst")
     
@@ -298,7 +302,8 @@ class Snapshoter:
     def getExpiredSnapshots(self, period):
         print("Expired")
 
-#    def deleteExpiredSnapshots(self,):    
+    def deleteExpiredSnapshots(self, period):    
+        print("delete expired")
 
     def checkFilesystemType(self, base):
         root_type = ""
@@ -328,16 +333,21 @@ class Snapshoter:
         else:
             return False
 
-
 def main():
     
-    setup = Setup('angel.conf')
+    setup = Setup()
     snapshoter = Snapshoter()
+    snapshoting = snapshoter.isSupported()
 
     setup.init()
+
     for bp in backupPoints:
         bp.doBackup()
-    snapshoter.createHourlySnapshot()
+
+    if snapshoting:
+        snapshoter.createHourlySnapshot()
+
+
     setup.finalize()
 
 if __name__ == "__main__":
