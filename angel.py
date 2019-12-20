@@ -19,11 +19,11 @@ if os.path.exists('/etc/angel.conf'):
 else:
     conf_file = 'angel.conf'
 
-#logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
-#        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
-
-logging.basicConfig(filename='/var/log/sysangel.log', filemode='a',
+logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
         format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+
+#logging.basicConfig(filename='/var/log/sysangel.log', filemode='a',
+#        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
 backupPoints = []
 
@@ -538,14 +538,14 @@ class Snapshoter:
 def main():
     
     setup = Setup()
-    snapshoter = Snapshoter()
-    snapshoting = snapshoter.isSupported()
 
     setup.init()
 
     for bp in backupPoints:
-       bp.doBackup()
+        bp.doBackup()
 
+    snapshoter = Snapshoter()
+    snapshoting = snapshoter.isSupported()
     if snapshoting:
         snapshoter.doSnapshot()
 
