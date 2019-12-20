@@ -490,7 +490,7 @@ class Snapshoter:
     def checkFilesystemType(self, base):
         root_type = ""
         for part in psutil.disk_partitions():
-            if part.mountpoint == '/':
+            if part.mountpoint == base:
                 root_type = part.fstype
                 continue
             if base.startswith(part.mountpoint):
