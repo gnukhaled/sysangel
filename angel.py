@@ -14,7 +14,15 @@ from datetime import timedelta
 from collections import OrderedDict
 from pathlib import Path
 
-logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
+if os.path.exists('/etc/angel.conf'):
+    conf_file = '/etc/angel.conf'
+else:
+    conf_file = 'angel.conf'
+
+#logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
+#        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+
+logging.basicConfig(filename='/var/log/sysangel.log', filemode='a',
         format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
 backupPoints = []
@@ -81,8 +89,9 @@ class ConfReader:
                     self.lock_file = config[section]['LOCK_FILE']
 
 class Setup:
+    alreadyMounted = False
     def __init__(self):
-        self.conf = ConfReader('angel.conf')
+        self.conf = ConfReader(conf_file)
 
     def createDirectory(self, dir):
         if not os.path.exists(dir):
@@ -101,9 +110,11 @@ class Setup:
     def mountFilesystem(self, dev, dir):
         if not os.path.ismount(dir):
             os.system('sudo mount {} {}'.format(dev, dir))
+        else:
+            self.alreadyMounted = True
 
     def unmountFilesystem(self, dev, dir):
-        if os.path.ismount(dir):
+        if os.path.ismount(dir) and not self.alreadyMounted:
             try:
                 os.system('sudo umount {}'.format(dev))
             except:
@@ -111,7 +122,17 @@ class Setup:
 
     def lock(self):
         if os.path.isfile(self.conf.lock_file):
-            sys.exit(0)
+            f = open(self.conf.lock_file,"r")
+            pid = f.read()
+            f.close()
+            if psutil.pid_exists(int(pid)):
+                sys.exit(0)
+            else:
+                f = open(self.conf.lock_file, "w")
+                if f:
+                    f.write(str(os.getpid()))
+                else:
+                    print("Error creating lock file {}".format(self.conf.lock_file), file=sys.stderr)
         else:
             f = open(self.conf.lock_file, "w")
             if f:
@@ -134,7 +155,7 @@ class Setup:
 
     def finalize(self):
         self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
-        self.deleteDirectory(self.conf.base_dir)
+        #self.deleteDirectory(self.conf.base_dir)
         self.unlock()
 
 class BackupPoint:
@@ -234,7 +255,7 @@ class Snapshoter:
     def __init__(self):
         self.supported = True
         logging.info("Starting snapshoting operations")
-        self.conf = ConfReader('angel.conf')
+        self.conf = ConfReader(conf_file)
         self.destdir = self.conf.host_dest
         if not self.checkFilesystemType(self.conf.host_dest) == "btrfs":
             msg = "Snapshots are not supported, filesystem must be BTRFS"
@@ -523,11 +544,10 @@ def main():
     setup.init()
 
     for bp in backupPoints:
-        bp.doBackup()
+       bp.doBackup()
 
     if snapshoting:
         snapshoter.doSnapshot()
-
 
     setup.finalize()
 
