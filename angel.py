@@ -133,8 +133,8 @@ class Setup:
         self.createDirectory(self.conf.host_dest)
 
     def finalize(self):
-        #self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
-        #self.deleteDirectory(self.conf.base_dir)
+        self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
+        self.deleteDirectory(self.conf.base_dir)
         self.unlock()
 
 class BackupPoint:
@@ -279,11 +279,15 @@ class Snapshoter:
         snapshot_path = "{}/{}/{}".format(snap_dir, period, snapshot_name)
         if not self.snapshotExists(period, snapshot_name):
             cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
-            subprocess.run(cmd)
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output = process.communicate()
+            returncode = process.returncode
         else:
             self.deleteSnapshot(period, snapshot_name)
             cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
-            subprocess.run(cmd)
+            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output = process.communicate()
+            returncode = process.returncode
 
     def createHourlySnapshot(self):
         snap_dir = "{}/snapshots/hourly".format(self.conf.host_dest)
@@ -309,7 +313,9 @@ class Snapshoter:
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         snapshot_path = "{}/{}".format(snap_dir, snapshot)
         cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
-        subprocess.run(cmd)
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = process.communicate()
+        returncode = process.returncode
 
     def snapshotExists(self, period ,snapshot):
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
@@ -320,8 +326,7 @@ class Snapshoter:
            return False
 
     def getOldestSnapshot(self, period):
-        file_date_map = {}
-
+        snapshotdate_map = {}
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         dest = os.path.basename(self.destdir)
 
@@ -339,26 +344,26 @@ class Snapshoter:
             logging.error(msg)
             return '' 
         subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
-        for file_ in subfolders:
+        for snapshot in subfolders:
             exp = re.compile("{}_(.*)".format(dest))
             try:
-                date = exp.search(file_).group(1)
+                date = exp.search(snapshot).group(1)
             except Exception:
-                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
                 sys.exit(-1) # Don't exit
             if date:
-               file_date_map[file_] = datetime.datetime.strptime(date, format)
+               snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
 
-        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_file_date_map.keys())) > 0:
-            oldest = list(sorted_file_date_map.keys())[0]
+        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
+        if len(list(sorted_snapshotdate_map.keys())) > 0:
+            oldest = list(sorted_snapshotdate_map.keys())[0]
         else: 
             return 
 
         return oldest
     
     def getNewestSnapshot(self, period):
-        file_date_map = {}
+        snapshotdate_map = {}
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         dest = os.path.basename(self.destdir)
 
@@ -376,26 +381,26 @@ class Snapshoter:
             logging.error(msg)
             return '' 
         subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
-        for file_ in subfolders:
+        for snapshot in subfolders:
             exp = re.compile("{}_(.*)".format(dest))
             try:
-                date = exp.search(file_).group(1)
+                date = exp.search(snapshot).group(1)
             except Exception:
-                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
                 sys.exit(-1) # Don't exit
             if date:
-               file_date_map[file_] = datetime.datetime.strptime(date, format)
+               snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
 
-        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_file_date_map.keys())) > 0:
-            newest = list(sorted_file_date_map.keys())[-1]
+        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
+        if len(list(sorted_snapshotdate_map.keys())) > 0:
+            newest = list(sorted_snapshotdate_map.keys())[-1]
         else:
             return
 
         return newest
 
     def deletePeriodExpiredSnapshots(self, period):    
-        file_date_map = {}
+        snapshotdate_map = {}
         snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         dest = os.path.basename(self.destdir)
 
@@ -425,16 +430,16 @@ class Snapshoter:
                 print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
                 sys.exit(-1) # Don't exit
             if date:
-                file_date_map[snapshot] = datetime.datetime.strptime(date, format)
+                snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
 
-        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_file_date_map.keys())) > 0:
-            newest = list(sorted_file_date_map.keys())[-1]
+        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
+        if len(list(sorted_snapshotdate_map.keys())) > 0:
+            newest = list(sorted_snapshotdate_map.keys())[-1]
         else:
             return
 
-        for snapshot, date in sorted_file_date_map.items():
-            diff = sorted_file_date_map[newest] - date
+        for snapshot, date in sorted_snapshotdate_map.items():
+            diff = sorted_snapshotdate_map[newest] - date
             if diff.days >= self.policy.get(period):
                 snapshot_path = "{}/{}".format(snap_dir, snapshot)
                 cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
