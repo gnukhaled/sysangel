@@ -242,8 +242,9 @@ class Snapshoter:
     resume_percentage = 10
 
     policy = {'hourly':1, 
-              'daily':7, 
-              'weekly':30, 
+              'daily':30, 
+              #'daily':7, 
+              #'weekly':30, 
               'monthly':365
     }
     
@@ -354,13 +355,13 @@ class Snapshoter:
         dest = os.path.basename(self.destdir)
 
         if period == "hourly":
-            format = '%d%m%y%H%M'
+            format = self.dateFormats.get('hourly')
         elif period == "daily":
-            format = '%d%m%y'
+            format = self.dateFormats.get('daily')
         elif period == "weekly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('weekly')
         elif period == "monthly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('monthly')
         else:
             msg = "Unknown period provided to snapshoter"
             print(msg, file=sys.stderr)
@@ -391,13 +392,13 @@ class Snapshoter:
         dest = os.path.basename(self.destdir)
 
         if period == "hourly":
-            format = '%d%m%y%H%M'
+            format = self.dateFormats.get('hourly')
         elif period == "daily":
-            format = '%d%m%y'
+            format = self.dateFormats.get('daily')
         elif period == "weekly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('weekly')
         elif period == "monthly":
-            format = '%d%m%y'
+            format = self.dateFormats.get('monthly')
         else:
             msg = "Unknown period provided to snapshoter"
             print(msg, file=sys.stderr)
@@ -524,7 +525,7 @@ class Snapshoter:
         if self.resume:
             self.createHourlySnapshot()
             self.createDailySnapshot()
-            self.createWeeklySnapshot()
+            #self.createWeeklySnapshot()
             self.createMonthlySnapshot()
         else:
             for period in self.policy.keys():
