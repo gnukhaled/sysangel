@@ -249,7 +249,7 @@ class Snapshoter:
     
     dateFormats = { 'hourly':'%d%m%y%H%M',
                     'daily': '%d%m%y',
-                    'weekly': '%V',
+                    'weekly': '%G-%V',
                     'monthly': '%m%y'
     }
 
