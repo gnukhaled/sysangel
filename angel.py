@@ -220,6 +220,7 @@ class Snapshoter:
         self.supported = True
         logging.info("Starting snapshoting operations")
         self.conf = ConfReader('angel.conf')
+        self.destdir = self.conf.host_dest
         if not self.checkFilesystemType(self.conf.host_dest) == "btrfs":
             msg = "Snapshots are not supported, filesystem must be BTRFS"
             print(msg, file=sys.stderr)
@@ -237,7 +238,6 @@ class Snapshoter:
                 os.system('sudo mkdir -p {}'.format(dir))
 
     def getSnapshotTimestamp(self, period):
-        print("timestamp")
         if period == "hourly":
             format = '%d%m%y%H%M'
         elif period == "daily":
@@ -256,53 +256,126 @@ class Snapshoter:
         timestamp = now.strftime(format)
         return timestamp
 
-    def createSnapshot(self, destdir, period):
+    def createSnapshot(self, period):
         timestamp = self.getSnapshotTimestamp(period)
-        dest = os.path.basename(destdir)
-        snap_dir = "{}/snapshots".format(destdir)
+        dest = os.path.basename(self.destdir)
+        snap_dir = "{}/snapshots".format(self.destdir)
         snapshot_path = "{}/{}/{}_{}".format(snap_dir, period, dest, timestamp)
-        cmd = ["btrfs", "subvolume", "snapshot", "-r" , destdir, snapshot_path]
+        cmd = ["btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
         subprocess.run(cmd)
     
     def createHourlySnapshot(self):
         snap_dir = "{}/snapshots/hourly".format(self.conf.host_dest)
         self.createSnapshotDir(snap_dir)
-        self.createSnapshot(self.conf.host_dest, "hourly")
+        self.createSnapshot("hourly")
 
     def createDailySnapshot(self):
         snap_dir = "{}/snapshots/daily".format(self.conf.host_dest)
         self.createSnapshotDir(snap_dir)
-        self.createSnapshot(self.conf.host_dest, "daily")
+        self.createSnapshot("daily")
     
     def createWeeklySnapshot(self):
         snap_dir = "{}/snapshots/weekly".format(self.conf.host_dest)
         self.createSnapshotDir(snap_dir)
-        self.createSnapshot(self.conf.host_dest, "weekly")
+        self.createSnapshot("weekly")
 
     def createMonthlySnapshot(self):
         snap_dir = "{}/snapshots/monthly".format(self.conf.host_dest)
         self.createSnapshotDir(snap_dir)
-        self.createSnapshot(self.conf.host_dest, "monthly")
+        self.createSnapshot("monthly")
 
-    def deleteSnapshot(self, destdir, period, snapshot):
-        snap_dir = "{}/snapshots/{}".format(destdir, period)
+    def deleteSnapshot(self, period, snapshot):
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
         snapshot_path = "{}/{}".format(snap_dir, snapshot)
         cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
         subprocess.run(cmd)
 
     def snapshotExists(self, period ,snapshot):
-        print("Exists")
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        snapshot_path = "{}/{}".format(snap_dir, snapshot)
+        if os.path.exists(snapshot_path):
+           return True
+        else:
+           return False
 
     def getOldestSnapshot(self, period):
-        print("oldenst")
+        file_date_map = {}
+
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        dest = os.path.basename(self.destdir)
+
+        if period == "hourly":
+            format = '%d%m%y%H%M'
+        elif period == "daily":
+            format = '%d%m%y'
+        elif period == "weekly":
+            format = '%d%m%y'
+        elif period == "monthly":
+            format = '%d%m%y'
+        else:
+            msg = "Unknown period provided to snapshoter"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+            return '' 
+        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        for file_ in subfolders:
+            exp = re.compile("{}_(.*)".format(dest))
+            try:
+                date = exp.search(file_).group(1)
+            except Exception:
+                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                sys.exit(-1) # Don't exit
+            if date:
+               file_date_map[file_] = datetime.datetime.strptime(date, format)
+
+        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
+        oldest = list(sorted_file_date_map.keys())[0]
+
+        return oldest
     
     def getNewestSnapshot(self, period):
-        print("Newest")
+
+        file_date_map = {}
+
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        dest = os.path.basename(self.destdir)
+
+        if period == "hourly":
+            format = '%d%m%y%H%M'
+        elif period == "daily":
+            format = '%d%m%y'
+        elif period == "weekly":
+            format = '%d%m%y'
+        elif period == "monthly":
+            format = '%d%m%y'
+        else:
+            msg = "Unknown period provided to snapshoter"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+            return '' 
+        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        for file_ in subfolders:
+            exp = re.compile("{}_(.*)".format(dest))
+            try:
+                date = exp.search(file_).group(1)
+            except Exception:
+                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                sys.exit(-1) # Don't exit
+            if date:
+               file_date_map[file_] = datetime.datetime.strptime(date, format)
+
+        sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
+        newest = list(sorted_file_date_map.keys())[-1]
+
+        return newest
 
     def getExpiredSnapshots(self, period):
         print("Expired")
 
-    def deleteExpiredSnapshots(self, period):    
+    def deletePeriodExpiredSnapshots(self, period):    
+        print("delete expired")
+
+    def deleteExpiredSnapshots(self):
         print("delete expired")
 
     def checkFilesystemType(self, base):
@@ -323,7 +396,7 @@ class Snapshoter:
         statvfs = os.statvfs(base)
         return statvfs.f_frsize * statvfs.f_bavail/1024/1024/1024
 
-    def spaceIsOk(self):
+    def capacityOk(self):
         minimum_allowed = 10
         total = self.getFilesystemSize()
         available = self.getFilesystemAvailableSpace()
@@ -345,7 +418,8 @@ def main():
         bp.doBackup()
 
     if snapshoting:
-        snapshoter.createHourlySnapshot()
+        #snapshoter.createHourlySnapshot()
+        print(snapshoter.getOldestSnapshot("hourly"))
 
 
     setup.finalize()
