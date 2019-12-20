@@ -216,6 +216,9 @@ class BackupPoint:
         return True
 
 class Snapshoter:
+    resume = True
+    resume_percentage = 10
+
     policy = {'hourly':1, 
               'daily':7, 
               'weekly':30, 
@@ -347,7 +350,10 @@ class Snapshoter:
                file_date_map[file_] = datetime.datetime.strptime(date, format)
 
         sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        oldest = list(sorted_file_date_map.keys())[0]
+        if len(list(sorted_file_date_map.keys())) > 0:
+            oldest = list(sorted_file_date_map.keys())[0]
+        else: 
+            return 
 
         return oldest
     
@@ -381,7 +387,10 @@ class Snapshoter:
                file_date_map[file_] = datetime.datetime.strptime(date, format)
 
         sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        newest = list(sorted_file_date_map.keys())[-1]
+        if len(list(sorted_file_date_map.keys())) > 0:
+            newest = list(sorted_file_date_map.keys())[-1]
+        else:
+            return
 
         return newest
 
@@ -407,18 +416,22 @@ class Snapshoter:
             subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
         else:
             return 
-        for file_ in subfolders:
+
+        for snapshot in subfolders:
             exp = re.compile("{}_(.*)".format(dest))
             try:
-                date = exp.search(file_).group(1)
+                date = exp.search(snapshot).group(1)
             except Exception:
-                print("Error extracting snapshot time for {}".format(file_), file=sys.stderr)
+                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
                 sys.exit(-1) # Don't exit
             if date:
-               file_date_map[file_] = datetime.datetime.strptime(date, format)
+                file_date_map[snapshot] = datetime.datetime.strptime(date, format)
 
         sorted_file_date_map = OrderedDict(sorted(file_date_map.items(), key=lambda x: x[1]))
-        newest = list(sorted_file_date_map.keys())[-1]
+        if len(list(sorted_file_date_map.keys())) > 0:
+            newest = list(sorted_file_date_map.keys())[-1]
+        else:
+            return
 
         for snapshot, date in sorted_file_date_map.items():
             diff = sorted_file_date_map[newest] - date
@@ -430,6 +443,21 @@ class Snapshoter:
     def deleteExpiredSnapshots(self):
         for period in self.policy.keys():
             self.deletePeriodExpiredSnapshots(period)
+
+    def snapshotCountByPeriod(self, period):
+        count = 0
+        snap_dir = "{}/snapshots/{}".format(self.destdir, period)
+        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        if len(subfolders) > 0:
+            return len(subfolders)
+        else:
+            return 0
+
+    def snapshotCount(self):
+        count = 0
+        for period in self.policy.keys():
+            count += self.snapshotCountByPeriod(period)
+        return count
 
     def checkFilesystemType(self, base):
         root_type = ""
@@ -450,10 +478,9 @@ class Snapshoter:
         return statvfs.f_frsize * statvfs.f_bavail/1024/1024/1024
 
     def capacityOk(self):
-        minimum_allowed = 10
         total = self.getFilesystemSize(self.destdir)
         available = self.getFilesystemAvailableSpace(self.destdir)
-        allowedPercent = (total * minimum_allowed) / 100 
+        allowedPercent = (total * self.resume_percentage) / 100 
         if (available >= allowedPercent):
             return True
         else:
@@ -461,14 +488,26 @@ class Snapshoter:
 
     def doSnapshot(self):
         self.deleteExpiredSnapshots()
-        if (self.capacityOk()):
+        if self.capacityOk():
+            self.resume = True
+        else:
+            self.resume = False
+
+        if self.resume:
             self.createHourlySnapshot()
             self.createDailySnapshot()
             self.createWeeklySnapshot()
             self.createMonthlySnapshot()
         else:
-            print("cleanup")
-
+            for period in self.policy.keys():
+                self.deleteSnapshot(period, self.getOldestSnapshot(period))
+            if self.snapshotCount() > 0:
+                self.doSnapshot()
+            else:
+                msg="Not enough disk space for snapshot operations"
+                print(msg, file=sys.stderr)
+                logging.error(msg)
+                return 
 
 def main():
     
