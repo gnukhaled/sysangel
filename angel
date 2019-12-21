@@ -467,7 +467,9 @@ class Snapshoter:
             if diff.days >= self.policy.get(period):
                 snapshot_path = "{}/{}".format(snap_dir, snapshot)
                 cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
-                subprocess.run(cmd)
+                process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                output = process.communicate()
+                returncode = process.returncode
 
     def deleteExpiredSnapshots(self):
         for period in self.policy.keys():
