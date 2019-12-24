@@ -93,6 +93,13 @@ class Setup:
     def __init__(self):
         self.conf = ConfReader(conf_file)
 
+    def mediaExists(self, dev):
+        if os.path.exists(dev):
+            return True
+        else:
+            return False
+
+
     def createDirectory(self, dir):
         if not os.path.exists(dir):
             try:
@@ -148,11 +155,17 @@ class Setup:
                 os.system("sudo rm -f {}".format(self.conf.lock_file))
 
     def init(self):
-        self.lock()
-        self.createDirectory(self.conf.base_dir)
-        self.createDirectory(self.conf.base_dir+"/snapshots")
-        self.mountFilesystem(self.conf.dev, self.conf.base_dir)
-        self.createDirectory(self.conf.host_dest)
+        if (self.mediaExists(self.conf.dev)):
+            self.lock()
+            self.createDirectory(self.conf.base_dir)
+            self.createDirectory(self.conf.base_dir+"/snapshots")
+            self.mountFilesystem(self.conf.dev, self.conf.base_dir)
+            self.createDirectory(self.conf.host_dest)
+        else:
+            msg = "Backup device not exist"
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+            sys.exit(-1)
 
     def finalize(self):
         self.unmountFilesystem(self.conf.dev, self.conf.base_dir)
