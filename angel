@@ -158,9 +158,9 @@ class Setup:
         if (self.mediaExists(self.conf.dev)):
             self.lock()
             self.createDirectory(self.conf.base_dir)
-            self.createDirectory(self.conf.base_dir+"/snapshots")
             self.mountFilesystem(self.conf.dev, self.conf.base_dir)
             self.createDirectory(self.conf.host_dest)
+            self.createDirectory("{}/snapshots".format(self.conf.base_dir))
         else:
             msg = "Backup device not exist"
             print(msg, file=sys.stderr)
