@@ -22,71 +22,92 @@ else:
 logging.basicConfig(filename='{}/.sysangel.log'.format(str(Path.home())), filemode='a',
         format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
-#logging.basicConfig(filename='/var/log/sysangel.log', filemode='a',
-#        format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
-backupPoints = []
+def run(cmd, use_sudo=False):
+    """Run a command as an argv list and return the CompletedProcess.
+
+    Never invokes a shell, so paths with spaces / special chars are safe and
+    there is no command-injection surface. stdout and stderr are captured so
+    callers can log the real failure reason.
+    """
+    if use_sudo:
+        cmd = ['sudo'] + list(cmd)
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+class ProgressBar:
+    """A minimal single-line console progress bar, redrawn in place with '\\r'.
+
+    Only used when stdout is a real terminal; batch/cron runs keep the plain
+    line-by-line output so the log file stays readable.
+    """
+
+    def __init__(self, label, width=30, stream=None):
+        self.stream = stream or sys.stdout
+        self.width = width
+        self.label = label
+        enc = (getattr(self.stream, 'encoding', '') or '').lower()
+        if enc.startswith('utf'):
+            self.fill, self.empty = '█', '░'  # full block, light shade
+        else:
+            self.fill, self.empty = '#', '-'
+        self._render(0)
+
+    def _render(self, pct, extra=''):
+        pct = max(0, min(100, int(pct)))
+        done = self.width * pct // 100
+        bar = self.fill * done + self.empty * (self.width - done)
+        line = '\r{:<16} [{}] {:3d}%'.format(self.label, bar, pct)
+        if extra:
+            line += '  ' + extra
+        # ESC[K clears to end of line so a shorter update leaves no residue.
+        self.stream.write(line + '\033[K')
+        self.stream.flush()
+
+    def update(self, pct, rate='', eta=''):
+        extra = '{:>10}  {}'.format(rate, eta).strip() if (rate or eta) else ''
+        self._render(pct, extra)
+
+    def finish(self):
+        self._render(100)
+        self.stream.write('\n')
+        self.stream.flush()
+
 
 class ConfReader:
-    isEnabled = False
     def __init__(self, conffile):
+        # Instance-level so building a second ConfReader (e.g. in Snapshoter)
+        # does not duplicate backup points into a shared global list.
+        self.isEnabled = False
+        self.backupPoints = []
+
         config = configparser.ConfigParser(interpolation=configparser.ExtendedInterpolation())
         config.read(conffile)
         for section in config.sections():
             if 'BP_' in section:
                 bp = BackupPoint(section)
-                if config[section]['enabled']:
-                    bp.setStatus(config[section]['enabled'])
-                
-                if config[section]['source']:
-                    bp.setSource(config[section]['source'])
-                
-                if config[section]['destination']:
-                    bp.setDest(config[section]['destination'])
-                
-                if config[section]['delete']:
-                    bp.setDeletionStatus(config[section]['delete'])
-               
-                if config[section]['exclude']:
-                    bp.setExclude(config[section]['exclude'])
+                bp.setStatus(config.get(section, 'enabled', fallback='no'))
+                bp.setSource(config.get(section, 'source', fallback=''))
+                bp.setDest(config.get(section, 'destination', fallback=''))
+                bp.setDeletionStatus(config.get(section, 'delete', fallback='no'))
+                bp.setExclude(config.get(section, 'exclude', fallback=''))
+                self.backupPoints.append(bp)
 
-                backupPoints.append(bp)
-            
             if section == 'COMMON':
-                if config[section]['user']:
-                    self.user = config['COMMON']['user']
-                
-                if config[section]['group']:
-                    self.group = config['COMMON']['group']
-                
-                if config[section]['backup_enabled']:
-                    if config[section]['backup_enabled'] == "yes":
-                        self.isEnabled = True
-                    else:
-                        self.isEnabled = False
+                self.user = config.get(section, 'user', fallback=None)
+                self.group = config.get(section, 'group', fallback=None)
+                self.isEnabled = config.get(section, 'backup_enabled', fallback='no') == 'yes'
 
             if section == 'DISK':
-                if config[section]['UUID']:
-                    self.uuid = config['DISK']['UUID']
-                
-                if config[section]['BASE_DIR']:
-                    self.base_dir = config[section]['BASE_DIR']
+                self.uuid = config.get(section, 'UUID', fallback=None)
+                self.base_dir = config.get(section, 'BASE_DIR', fallback=None)
 
             if section == 'PATHS':
-                if config[section]['DISK_DEV']:
-                    self.dev = config[section]['DISK_DEV']
-               
-                if config[section]['HOME_DIR']:
-                    self.user_dir = config[section]['HOME_DIR']
-                
-                if config[section]['DATA_DIR']:
-                    self.data_dir = config[section]['DATA_DIR']
-                
-                if config[section]['HOST_DEST']:
-                    self.host_dest = config[section]['HOST_DEST']
-                
-                if config[section]['LOCK_FILE']:
-                    self.lock_file = config[section]['LOCK_FILE']
+                self.dev = config.get(section, 'DISK_DEV', fallback=None)
+                self.user_dir = config.get(section, 'HOME_DIR', fallback=None)
+                self.data_dir = config.get(section, 'DATA_DIR', fallback=None)
+                self.host_dest = config.get(section, 'HOST_DEST', fallback=None)
+                self.lock_file = config.get(section, 'LOCK_FILE', fallback=None)
 
 class Setup:
     alreadyMounted = False
@@ -105,54 +126,48 @@ class Setup:
             try:
                 os.makedirs(dir)
             except PermissionError:
-                os.system('sudo mkdir -p {}'.format(dir))
+                run(['mkdir', '-p', dir], use_sudo=True)
 
     def deleteDirectory(self, dir):
         if os.path.exists(dir):
             try:
                 os.rmdir(dir)
             except PermissionError:
-                os.system('sudo rmdir {}'.format(dir))
+                run(['rmdir', dir], use_sudo=True)
 
     def mountFilesystem(self, dev, dir):
         if not os.path.ismount(dir):
-            os.system('sudo mount {} {}'.format(dev, dir))
+            result = run(['mount', dev, dir], use_sudo=True)
+            if result.returncode != 0:
+                logging.error("Failed to mount %s on %s: %s", dev, dir, result.stdout.strip())
         else:
             self.alreadyMounted = True
 
     def unmountFilesystem(self, dev, dir):
         if os.path.ismount(dir) and not self.alreadyMounted:
-            try:
-                os.system('sudo umount {}'.format(dev))
-            except:
-                logging.warning("Failed to unmount device {}, probably someone else is using it.".format(dev))
+            result = run(['umount', dev], use_sudo=True)
+            if result.returncode != 0:
+                logging.warning("Failed to unmount device %s, probably someone else is using it: %s",
+                                dev, result.stdout.strip())
 
     def lock(self):
         if os.path.isfile(self.conf.lock_file):
-            f = open(self.conf.lock_file,"r")
-            pid = f.read()
-            f.close()
-            if psutil.pid_exists(int(pid)):
+            with open(self.conf.lock_file, "r") as f:
+                pid = f.read()
+            if pid.strip() and psutil.pid_exists(int(pid)):
                 sys.exit(0)
-            else:
-                f = open(self.conf.lock_file, "w")
-                if f:
-                    f.write(str(os.getpid()))
-                else:
-                    print("Error creating lock file {}".format(self.conf.lock_file), file=sys.stderr)
-        else:
-            f = open(self.conf.lock_file, "w")
-            if f:
+        try:
+            with open(self.conf.lock_file, "w") as f:
                 f.write(str(os.getpid()))
-            else:
-                print("Error creating lock file {}".format(self.conf.lock_file), file=sys.stderr)
+        except OSError as e:
+            print("Error creating lock file {}: {}".format(self.conf.lock_file, e), file=sys.stderr)
 
     def unlock(self):
-         if os.path.isfile(self.conf.lock_file):
+        if os.path.isfile(self.conf.lock_file):
             try:
                 os.remove(self.conf.lock_file)
-            except:
-                os.system("sudo rm -f {}".format(self.conf.lock_file))
+            except OSError:
+                run(['rm', '-f', self.conf.lock_file], use_sudo=True)
 
     def init(self):
         if (self.mediaExists(self.conf.dev)):
@@ -173,12 +188,13 @@ class Setup:
         self.unlock()
 
 class BackupPoint:
-    excludes = ''
-    list = ''
-    enabled = ''
-
     def __init__(self, bpname):
         self.name = bpname
+        self.excludes = ''
+        self.enabled = ''
+        self.source = ''
+        self.destination = ''
+        self.delete = 'no'
 
     def setStatus(self, enabled):
         self.enabled = enabled
@@ -188,82 +204,139 @@ class BackupPoint:
             return True
         else:
             return False
-    
+
     def setSource(self,source):
         self.source = source
-    
+
     def getSource(self):
         return self.source
-    
+
     def setDest(self, destination):
         self.destination = destination
-    
+
     def getDest(self):
         return self.destination
-    
+
     def setExclude(self, excludes):
         self.excludes = excludes
-    
-    def getExcludes(self):
-        if (len(self.excludes)):
-            excList = self.excludes.split(',')
-            for elem in excList:
-                self.list += '--exclude={} '.format(elem.strip())
-        else:
-            return ''
-        return self.list
+
+    def getExcludeArgs(self):
+        """Return a list of --exclude=PATTERN args (empty list if none)."""
+        args = []
+        for elem in self.excludes.split(','):
+            elem = elem.strip()
+            if elem:
+                args.append('--exclude={}'.format(elem))
+        return args
 
     def setDeletionStatus(self, delete):
         self.delete = delete
-    
+
     def getDeletionStatus(self):
         if self.delete == 'yes':
             return True
         else:
             return False
 
-    def prepBackupCommand(self):
-        deloption = ''
-        if self.getDeletionStatus():
-            deloption = '--delete' 
-        bkpcmd = shlex.split("/usr/bin/rsync -av --perms --times {} {} {} {}".format(
-                        deloption, self.getExcludes(), self.getSource(), self.getDest()))
-        return bkpcmd
+    # progress2 lines look like: "  2,621,440  100%  2.50MB/s  0:00:01 (xfr#5..)"
+    _PROGRESS_RE = re.compile(r'(\d+)%\s+(\S+)\s+(\d+:\d{2}:\d{2})')
 
-    def log(self,ret):
+    def prepBackupCommand(self, progress=False):
+        # -rlpt instead of -a: this runs as an unprivileged user, so preserving
+        # owner/group (-o/-g) and copying devices/specials (-D) only produces
+        # errors. Dropping them avoids spurious non-zero exit codes.
+        cmd = ["/usr/bin/rsync", "-rlpt", "--perms", "--times"]
+        if progress:
+            # progress2 reports one percentage for the whole transfer; the
+            # non-incremental scan is what makes that percentage accurate.
+            cmd += ["--info=progress2", "--no-inc-recursive"]
+        if self.getDeletionStatus():
+            cmd.append("--delete")
+        cmd.extend(self.getExcludeArgs())
+        cmd.append(self.getSource())
+        cmd.append(self.getDest())
+        return cmd
+
+    def _runWithProgress(self):
+        """Run rsync while drawing a live progress bar.
+
+        rsync separates progress updates with '\\r' (no newline), so we read the
+        stream a character at a time and treat both '\\r' and '\\n' as segment
+        breaks. Progress segments drive the bar; anything else is real output
+        kept for logging. Returns (returncode, output).
+        """
+        bar = ProgressBar(self.name)
+        output_lines = []
+        proc = subprocess.Popen(self.prepBackupCommand(progress=True),
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                text=True)
+        buf = ''
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch:
+                break
+            if ch in ('\r', '\n'):
+                seg, buf = buf.strip(), ''
+                if not seg:
+                    continue
+                match = self._PROGRESS_RE.search(seg)
+                if match:
+                    bar.update(int(match.group(1)), rate=match.group(2), eta=match.group(3))
+                else:
+                    output_lines.append(seg)
+            else:
+                buf += ch
+        if buf.strip():
+            output_lines.append(buf.strip())
+        proc.stdout.close()
+        ret = proc.wait()
+        bar.finish()
+        return ret, '\n'.join(output_lines)
+
+    def log(self, ret, output=""):
         if ret == 0:
             msg = 'Successful backup of {}'.format(self.name)
             logging.info(msg)
             print(msg)
+        elif ret in (23, 24):
+            # 23 = partial transfer due to errors (e.g. unreadable files),
+            # 24 = source files vanished during transfer. Routine on a live
+            # home dir, so warn instead of erroring and record what happened.
+            msg = 'Partial backup of {} (rsync exit {})'.format(self.name, ret)
+            logging.warning('%s:\n%s', msg, output.strip())
+            print(msg)
         else:
-            msg = 'Error backing up {}'.format(self.name)
-            logging.error(msg)
+            msg = 'Error backing up {} (rsync exit {})'.format(self.name, ret)
+            logging.error('%s:\n%s', msg, output.strip())
             print(msg)
 
     def doBackup(self):
         if (self.isEnabled()):
-            process = subprocess.Popen(self.prepBackupCommand(), 
-                                        stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT)
-            output = process.communicate()
-            returncode = process.returncode
-            self.log(returncode)
+            # Show a live progress bar on an interactive terminal; keep the
+            # quiet, capture-everything path for cron/redirected runs.
+            if sys.stdout.isatty():
+                ret, output = self._runWithProgress()
+            else:
+                process = subprocess.run(self.prepBackupCommand(),
+                                         stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT,
+                                         text=True)
+                ret, output = process.returncode, process.stdout
+            self.log(ret, output)
         return True
 
 class Snapshoter:
     resume = True
-    resume_percentage = 10
+    resume_percentage = 1
 
-    policy = {'hourly':1, 
-              'daily':30, 
-              #'daily':7, 
-              #'weekly':30, 
+    policy = {'hourly':1,
+              'daily':30,
               'monthly':365
     }
-    
+
     dateFormats = { 'hourly':'%d%m%y%H%M',
                     'daily': '%d%m%y',
-                    'weekly': '%G-%V',
                     'monthly': '%m%y'
     }
 
@@ -282,28 +355,26 @@ class Snapshoter:
     def isSupported(self):
         return self.supported
 
+    def periodFormat(self, period):
+        """Return the strftime format for a period, or None if unknown."""
+        fmt = self.dateFormats.get(period)
+        if fmt is None:
+            msg = "Unknown period provided to snapshoter: {}".format(period)
+            print(msg, file=sys.stderr)
+            logging.error(msg)
+        return fmt
+
     def createSnapshotDir(self, dir):
         if not os.path.exists(dir):
             try:
                 os.makedirs(dir)
             except PermissionError:
-                os.system('sudo mkdir -p {}'.format(dir))
+                run(['mkdir', '-p', dir], use_sudo=True)
 
     def getSnapshotTimestamp(self, period):
-        if period == "hourly":
-            format = self.dateFormats.get('hourly')
-        elif period == "daily":
-            format = self.dateFormats.get('daily')
-        elif period == "weekly":
-            format = self.dateFormats.get('weekly')
-        elif period == "monthly":
-            format = self.dateFormats.get('monthly')
-        else:
-            msg = "Unknown period provided to snapshoter"
-            print(msg, file=sys.stderr)
-            logging.error(msg)
+        format = self.periodFormat(period)
+        if format is None:
             return ''
-
         now = datetime.datetime.now()
         timestamp = now.strftime(format)
         return timestamp
@@ -314,17 +385,15 @@ class Snapshoter:
         snap_dir = self.snapshot_base
         snapshot_name = "{}_{}".format(dest, timestamp)
         snapshot_path = "{}/{}/{}".format(snap_dir, period, snapshot_name)
-        if not self.snapshotExists(period, snapshot_name):
-            cmd = ["sudo", "btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
-            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            output = process.communicate()
-            returncode = process.returncode
-        else:
+        if self.snapshotExists(period, snapshot_name):
             self.deleteSnapshot(period, snapshot_name)
-            cmd = ["sudo","btrfs", "subvolume", "snapshot", "-r" , self.destdir, snapshot_path]
-            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            output = process.communicate()
-            returncode = process.returncode
+        cmd = ["btrfs", "subvolume", "snapshot", "-r", self.destdir, snapshot_path]
+        result = run(cmd, use_sudo=True)
+        if result.returncode != 0:
+            logging.error("Failed to create %s snapshot %s: %s",
+                          period, snapshot_name, result.stdout.strip())
+        else:
+            logging.info("Created %s snapshot %s", period, snapshot_name)
 
     def createHourlySnapshot(self):
         snap_dir = "{}/hourly".format(self.snapshot_base)
@@ -335,11 +404,6 @@ class Snapshoter:
         snap_dir = "{}/daily".format(self.snapshot_base)
         self.createSnapshotDir(snap_dir)
         self.createSnapshot("daily")
-    
-    def createWeeklySnapshot(self):
-        snap_dir = "{}/weekly".format(self.snapshot_base)
-        self.createSnapshotDir(snap_dir)
-        self.createSnapshot("weekly")
 
     def createMonthlySnapshot(self):
         snap_dir = "{}/monthly".format(self.snapshot_base)
@@ -347,12 +411,14 @@ class Snapshoter:
         self.createSnapshot("monthly")
 
     def deleteSnapshot(self, period, snapshot):
+        if not snapshot:
+            return
         snap_dir = "{}/{}".format(self.snapshot_base, period)
         snapshot_path = "{}/{}".format(snap_dir, snapshot)
-        cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = process.communicate()
-        returncode = process.returncode
+        cmd = ["btrfs", "subvol", "delete", snapshot_path]
+        result = run(cmd, use_sudo=True)
+        if result.returncode != 0:
+            logging.error("Failed to delete snapshot %s: %s", snapshot_path, result.stdout.strip())
 
     def snapshotExists(self, period ,snapshot):
         snap_dir = "{}/{}".format(self.snapshot_base, period)
@@ -362,140 +428,71 @@ class Snapshoter:
         else:
            return False
 
-    def getOldestSnapshot(self, period):
+    def _snapshotDateMap(self, period):
+        """Map snapshot folder name -> parsed datetime for a period.
+
+        Returns an empty dict if the period is unknown or the dir is missing.
+        A folder whose name cannot be parsed is skipped (not fatal).
+        """
         snapshotdate_map = {}
         snap_dir = "{}/{}".format(self.snapshot_base, period)
         dest = os.path.basename(self.destdir)
 
-        if period == "hourly":
-            format = self.dateFormats.get('hourly')
-        elif period == "daily":
-            format = self.dateFormats.get('daily')
-        elif period == "weekly":
-            format = self.dateFormats.get('weekly')
-        elif period == "monthly":
-            format = self.dateFormats.get('monthly')
-        else:
-            msg = "Unknown period provided to snapshoter"
-            print(msg, file=sys.stderr)
-            logging.error(msg)
-            return '' 
+        format = self.periodFormat(period)
+        if format is None:
+            return snapshotdate_map
+        if not os.path.exists(snap_dir):
+            return snapshotdate_map
+
         subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        exp = re.compile("{}_(.*)".format(dest))
         for snapshot in subfolders:
-            exp = re.compile("{}_(.*)".format(dest))
+            match = exp.search(snapshot)
+            if not match:
+                logging.warning("Error extracting snapshot time for %s, skipping", snapshot)
+                continue
+            date = match.group(1)
             try:
-                date = exp.search(snapshot).group(1)
-            except Exception:
-                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
-                sys.exit(-1) # Don't exit
-            if date:
-               snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
-
-        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_snapshotdate_map.keys())) > 0:
-            oldest = list(sorted_snapshotdate_map.keys())[0]
-        else: 
-            return 
-
-        return oldest
-    
-    def getNewestSnapshot(self, period):
-        snapshotdate_map = {}
-        snap_dir = "{}/{}".format(self.snapshot_base, period)
-        dest = os.path.basename(self.destdir)
-
-        if period == "hourly":
-            format = self.dateFormats.get('hourly')
-        elif period == "daily":
-            format = self.dateFormats.get('daily')
-        elif period == "weekly":
-            format = self.dateFormats.get('weekly')
-        elif period == "monthly":
-            format = self.dateFormats.get('monthly')
-        else:
-            msg = "Unknown period provided to snapshoter"
-            print(msg, file=sys.stderr)
-            logging.error(msg)
-            return '' 
-        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
-        for snapshot in subfolders:
-            exp = re.compile("{}_(.*)".format(dest))
-            try:
-                date = exp.search(snapshot).group(1)
-            except Exception:
-                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
-                sys.exit(-1) # Don't exit
-            if date:
-               snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
-
-        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_snapshotdate_map.keys())) > 0:
-            newest = list(sorted_snapshotdate_map.keys())[-1]
-        else:
-            return
-
-        return newest
-
-    def deletePeriodExpiredSnapshots(self, period):    
-        snapshotdate_map = {}
-        snap_dir = "{}/{}".format(self.snapshot_base, period)
-        dest = os.path.basename(self.destdir)
-
-        if period == "hourly":
-            format = self.dateFormats.get('hourly')
-        elif period == "daily":
-            format = self.dateFormats.get('daily')
-        elif period == "weekly":
-            format = self.dateFormats.get('weekly')
-        elif period == "monthly":
-            format = self.dateFormats.get('monthly')
-        else:
-            msg = "Unknown period provided to snapshoter"
-            print(msg, file=sys.stderr)
-            logging.error(msg)
-            return '' 
-        if os.path.exists(snap_dir):
-            subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
-        else:
-            return 
-
-        for snapshot in subfolders:
-            exp = re.compile("{}_(.*)".format(dest))
-            try:
-                date = exp.search(snapshot).group(1)
-            except Exception:
-                print("Error extracting snapshot time for {}".format(snapshot), file=sys.stderr)
-                sys.exit(-1) # Don't exit
-            if date:
                 snapshotdate_map[snapshot] = datetime.datetime.strptime(date, format)
+            except ValueError:
+                logging.warning("Unparseable snapshot timestamp %r for %s, skipping", date, snapshot)
+        return snapshotdate_map
 
-        sorted_snapshotdate_map = OrderedDict(sorted(snapshotdate_map.items(), key=lambda x: x[1]))
-        if len(list(sorted_snapshotdate_map.keys())) > 0:
-            newest = list(sorted_snapshotdate_map.keys())[-1]
-        else:
+    def getOldestSnapshot(self, period):
+        snapshotdate_map = self._snapshotDateMap(period)
+        if not snapshotdate_map:
+            return
+        ordered = sorted(snapshotdate_map.items(), key=lambda x: x[1])
+        return ordered[0][0]
+
+    def getNewestSnapshot(self, period):
+        snapshotdate_map = self._snapshotDateMap(period)
+        if not snapshotdate_map:
+            return
+        ordered = sorted(snapshotdate_map.items(), key=lambda x: x[1])
+        return ordered[-1][0]
+
+    def deletePeriodExpiredSnapshots(self, period):
+        snapshotdate_map = self._snapshotDateMap(period)
+        if not snapshotdate_map:
             return
 
-        for snapshot, date in sorted_snapshotdate_map.items():
-            diff = sorted_snapshotdate_map[newest] - date
+        newest = max(snapshotdate_map, key=lambda k: snapshotdate_map[k])
+        for snapshot, date in snapshotdate_map.items():
+            diff = snapshotdate_map[newest] - date
             if diff.days >= self.policy.get(period):
-                snapshot_path = "{}/{}".format(snap_dir, snapshot)
-                cmd = ["sudo", "btrfs", "subvol", "delete", snapshot_path]
-                process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                output = process.communicate()
-                returncode = process.returncode
+                self.deleteSnapshot(period, snapshot)
 
     def deleteExpiredSnapshots(self):
         for period in self.policy.keys():
             self.deletePeriodExpiredSnapshots(period)
 
     def snapshotCountByPeriod(self, period):
-        count = 0
         snap_dir = "{}/{}".format(self.snapshot_base, period)
-        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
-        if len(subfolders) > 0:
-            return len(subfolders)
-        else:
+        if not os.path.exists(snap_dir):
             return 0
+        subfolders = [f.name for f in os.scandir(snap_dir) if f.is_dir()]
+        return len(subfolders)
 
     def snapshotCount(self):
         count = 0
@@ -516,7 +513,7 @@ class Snapshoter:
     def getFilesystemSize(self, base):
         statvfs = os.statvfs(base)
         return statvfs.f_frsize * statvfs.f_blocks/1024/1024/1024
-        
+
     def getFilesystemAvailableSpace(self, base):
         statvfs = os.statvfs(base)
         return statvfs.f_frsize * statvfs.f_bavail/1024/1024/1024
@@ -524,7 +521,7 @@ class Snapshoter:
     def capacityOk(self):
         total = self.getFilesystemSize(self.destdir)
         available = self.getFilesystemAvailableSpace(self.destdir)
-        allowedPercent = (total * self.resume_percentage) / 100 
+        allowedPercent = (total * self.resume_percentage) / 100
         if (available >= allowedPercent):
             return True
         else:
@@ -540,7 +537,6 @@ class Snapshoter:
         if self.resume:
             self.createHourlySnapshot()
             self.createDailySnapshot()
-            #self.createWeeklySnapshot()
             self.createMonthlySnapshot()
         else:
             for period in self.policy.keys():
@@ -551,15 +547,14 @@ class Snapshoter:
                 msg="Not enough disk space for snapshot operations"
                 print(msg, file=sys.stderr)
                 logging.error(msg)
-                return 
+                return
 
 def main():
-    
-    setup = Setup()
 
+    setup = Setup()
     setup.init()
 
-    for bp in backupPoints:
+    for bp in setup.conf.backupPoints:
         bp.doBackup()
 
     snapshoter = Snapshoter()
